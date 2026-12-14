@@ -52,8 +52,10 @@ INVOICE_SCHEMA = {
                     "unit_price_net": {"type": "number"},
                     "vat_rate": _num,
                     "net_amount": {"type": "number"},
+                    "item_type": {"type": "string", "enum": ["PRODUCT", "SERVICE"]},
                 },
-                "required": ["description", "quantity", "unit", "unit_price_net", "vat_rate", "net_amount"],
+                "required": ["description", "quantity", "unit", "unit_price_net", "vat_rate", "net_amount",
+                             "item_type"],
                 "additionalProperties": False,
             },
         },
@@ -77,6 +79,8 @@ Rules:
   If the document only shows VAT-inclusive prices, convert them to net using the VAT rate.
   vat_rate is a percentage number (24, 22, 20, 13, 9, 5, 0); null if the line is outside VAT scope.
   If the document has no line breakdown, create one line per VAT rate with a short description.
+  item_type: PRODUCT for physical goods (hardware, parts, consumables), SERVICE for everything else
+  (subscriptions, hosting, domains, transport, fees, prepayments).
 - Totals: net_total = sum without VAT, vat_total = VAT (käibemaks), gross_total = amount payable incl. VAT.
 - Use null for anything not present. Never invent values.
 - Taxi / ride-hailing receipts (Bolt, Uber, Forus...): the vendor is whoever the document names as the

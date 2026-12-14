@@ -7,8 +7,10 @@ import hashlib
 import json
 import re
 import time
+from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlparse
+from zoneinfo import ZoneInfo
 
 import requests
 
@@ -141,6 +143,17 @@ def _num(x) -> float | None:
     return float(x) if x else None
 
 
+def local_day(ts: str, tz: str = "Europe/Tallinn") -> str:
+    """'2026-10-01T21:48:27.000Z' -> '2026-10-02': Bolt reports times in UTC, invoices use local dates."""
+    try:
+        dt = datetime.fromisoformat(ts.strip().replace("Z", "+00:00"))
+    except ValueError:
+        return ts[:10]
+    if dt.tzinfo is None:
+        return dt.date().isoformat()
+    return dt.astimezone(ZoneInfo(tz)).date().isoformat()
+
+
 def bolt_row_to_invoice(row: dict, file_name: str | None) -> dict:
     """Build the same JSON the PDF extractor produces, straight from a Bolt invoicing-report row."""
     link = row["user_invoice_link"]
@@ -152,7 +165,7 @@ def bolt_row_to_invoice(row: dict, file_name: str | None) -> dict:
     # The issuer is the driver / taxi company unless the report names another issuer
     name = (row.get("invoice_from_name") or "").strip() or row["driver_official_name"].strip()
     vat_code = (row.get("invoice_from_vat_code") or "").strip() or (row.get("driver_vat_code") or "").strip()
-    day = row["ride_start"][:10]
+    day = local_day(row["ride_start"])
     route = " → ".join(x for x in ((row.get("from") or "").split(",")[0], (row.get("to") or "").split(",")[0]) if x)
     notes = []
     if _num(row.get("ride_price")) not in (None, gross):
@@ -174,6 +187,7 @@ def bolt_row_to_invoice(row: dict, file_name: str | None) -> dict:
         "lines": [{
             "description": f"Taxi {day} {route} ({row.get('search_category') or 'Bolt'})".strip(),
             "quantity": 1, "unit": None, "unit_price_net": net, "vat_rate": rate, "net_amount": net,
+            "item_type": "SERVICE",
         }],
         "extraction_notes": "; ".join(notes) or None,
         "_source": {"file": file_name or invoice_id, "from_csv": True, "link": link},

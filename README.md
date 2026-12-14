@@ -67,7 +67,11 @@ Claude isn't needed and no Claude API key is required. Each PDF is still downloa
 | `default_account` | expense account code for invoice rows |
 | `vendor_accounts` | per-vendor account, keyed by registry code or exact name |
 | `row_account_field` | JSON field for the account on a row (default `accountPurchase`) |
-| `article_code` | optional SmartAccounts article code put on every row |
+| `vendor_articles` | per-vendor article code, keyed by registry code, VAT number or exact name |
+| `auto_articles` | `true` (default): for a vendor not in `vendor_articles`, create an article per invoice row,
+  coded `<VENDOR>-<invoice no>[-<row>]`, as PRODUCT or SERVICE with the row's account and VAT code |
+| `article_code` | fallback article code when `auto_articles` is off (SmartAccounts requires one per row) |
+| `vendor_vat` | per-vendor VAT code for every row, e.g. `24REV` for reverse charge |
 | `vat_map` | manual `{"24": "<vatPc>"}` mapping; empty = auto from your SmartAccounts VAT codes |
 | `vendor_override` | e.g. `{"name": "Bolt"}`: book every invoice under this vendor |
 | `no_vat_code` | VAT code for rows without VAT (e.g. drivers who aren't VAT-registered); see `vat-codes` |
@@ -77,4 +81,5 @@ Claude isn't needed and no Claude API key is required. Each PDF is still downloa
 - API rate limits: 60 requests/min and 1000/day. The tool throttles itself to stay under the per-minute
   limit. Each invoice uses about 3–5 requests.
 - Claude cost: roughly one request per PDF.
-- The PDF file itself is not attached to the SmartAccounts invoice. The invoice comment records the source file name.
+- The original PDF/HTML is attached to the purchase invoice (SmartAccounts `general/files`, ~10 MB limit).
+  For invoices uploaded before this existed, run `python sa_import.py attach <folder>`.

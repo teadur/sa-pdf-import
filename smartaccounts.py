@@ -125,9 +125,39 @@ class SmartAccounts:
     def add_vendor(self, payload: dict) -> dict:
         return self.post("purchasesales/vendors:add", payload)
 
-    def find_vendor_invoices(self, vendor_id: str, invoice_number: str) -> list[dict]:
-        return self.get_list("purchasesales/vendorinvoices:get",
-                             {"vendorId": vendor_id, "invoiceNumber": invoice_number})
+    def find_vendor_invoices(self, vendor_id: str, invoice_number: str,
+                             date_from: str = "01.01.2000", date_to: str | None = None) -> list[dict]:
+        # the API refuses a search without dateFrom (unless paymentStatus or id is given)
+        date_to = date_to or datetime.now(TALLINN).replace(year=datetime.now(TALLINN).year + 1).strftime("%d.%m.%Y")
+        found = self.get_list("purchasesales/vendorinvoices:get",
+                              {"vendorId": vendor_id, "invoiceNumber": invoice_number,
+                               "dateFrom": date_from, "dateTo": date_to})
+        # don't rely on the server applying every filter
+        return [x for x in found if x.get("vendorId") in (None, vendor_id)
+                and str(x.get("invoiceNumber", "")).strip() == invoice_number.strip()]
 
     def add_vendor_invoice(self, payload: dict) -> dict:
         return self.post("purchasesales/vendorinvoices:add", payload)
+
+    def find_article(self, code: str) -> dict | None:
+        found = [a for a in self.get_list("purchasesales/articles:get", {"code": code}, paginate=False)
+                 if a.get("code") == code]
+        return found[0] if found else None
+
+    def add_article(self, payload: dict) -> dict:
+        return self.post("purchasesales/articles:add", payload)
+
+    # ---- files (general/files, ~10 MB limit) -----------------------------
+    def list_files(self, doc_type: str, doc_id: str) -> list[dict]:
+        return self.get_list("general/files:get", {"docType": doc_type, "docId": doc_id}, paginate=False)
+
+    def add_file(self, doc_type: str, doc_id: str, file_name: str, content: bytes,
+                 mime_type: str | None = None, description: str | None = None) -> dict:
+        import base64
+        payload = {"docType": doc_type, "docId": doc_id, "fileName": file_name,
+                   "fileContent": base64.b64encode(content).decode()}
+        if mime_type:
+            payload["mimeType"] = mime_type
+        if description:
+            payload["description"] = description
+        return self.post("general/files:add", payload)

@@ -21,6 +21,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -33,9 +34,12 @@ STATE_FILE = "_uploaded.json"
 
 DEFAULT_CONFIG = {
     "default_account": None,           # ledger account code for expense rows, e.g. "4000"
-    "vendor_accounts": {},             # per-vendor override: {"<regCode or name>": "<account>"}
+    "vendor_accounts": {},             # per-vendor override: {"<regCode, VAT no. or name>": "<account>"}
+    "vendor_vat": {},                  # per-vendor VAT code for every row, e.g. {"Anthropic, PBC": "24REV"}
     "row_account_field": "accountPurchase",
-    "article_code": None,              # optional SmartAccounts article code to put on every row
+    "article_code": None,              # SmartAccounts article code for rows (the API requires one)
+    "vendor_articles": {},             # per-vendor article code, e.g. {"Anthropic, PBC": "CLAUDE-1"}
+    "auto_articles": True,             # vendor not in vendor_articles: create an article per invoice row
     "vat_map": {},                     # {"24": "<vatPc code>"}; empty = auto from settings/vatpcs
     "no_vat_code": None,               # vatPc code for rows without VAT (seller not VAT-registered)
     "vendor_override": None,           # e.g. {"name": "Bolt"}: book every invoice under this one vendor
@@ -88,6 +92,26 @@ def to_sa_date(iso: str | None) -> str | None:
 
 def fmt_num(x: float) -> float:
     return round(float(x), 4)
+
+
+LEGAL_FORMS = {"OU", "AS", "MTU", "SA", "FIE", "TU", "UU", "OY", "OYJ", "AB", "PBC", "INC", "LTD", "LLC",
+               "GMBH", "AG", "BV", "SIA", "UAB", "SRL", "SL", "SAS", "SPA", "PLC", "CORP", "CO"}
+
+
+def vendor_slug(name: str) -> str:
+    """'L2 OÜ' -> 'L2', 'Zone Media OÜ' -> 'ZONE-MEDIA', 'Anthropic, PBC' -> 'ANTHROPIC'."""
+    import re
+    import unicodedata
+    ascii_name = unicodedata.normalize("NFKD", name).encode("ascii", "ignore").decode().upper()
+    words = [w for w in re.split(r"[^A-Z0-9]+", ascii_name) if w and w not in LEGAL_FORMS]
+    return "-".join(words[:2])[:20] or "VENDOR"
+
+
+def article_code_for(inv: dict, idx: int) -> str:
+    import re
+    number = re.sub(r"[^A-Za-z0-9-]+", "", inv.get("invoice_number") or "")[:30]
+    code = f"{vendor_slug(inv['vendor']['name'])}-{number}"
+    return f"{code}-{idx}" if len(inv["lines"]) > 1 else code
 
 
 # ---------------------------------------------------------------- extract
@@ -156,6 +180,7 @@ class Uploader:
         self.sa, self.cfg, self.dry = sa, cfg, dry_run
         self._vat_map = None
         self._vendor_cache: dict[str, str] = {}
+        self._article_cache: set[str] = set()
 
     def vat_code(self, rate) -> str | None:
         if rate is None:
@@ -216,16 +241,53 @@ class Uploader:
         self._vendor_cache[key] = vid
         return vid
 
-    def account_for(self, v: dict) -> str | None:
+    def per_vendor(self, table: dict, v: dict) -> str | None:
+        """Look a vendor up in a config table by registry code, VAT number or exact name."""
         if self.cfg.get("vendor_override"):
             v = {"name": None, "reg_code": None, **self.cfg["vendor_override"]}
-        va = self.cfg["vendor_accounts"]
-        return va.get(v.get("reg_code") or "") or va.get(v["name"]) or self.cfg["default_account"]
+        for key in (v.get("reg_code"), v.get("vat_number"), v.get("name")):
+            if key and key in table:
+                return table[key]
+        return None
+
+    def ensure_article(self, inv: dict, line: dict, idx: int, vat: str | None, account: str | None) -> str:
+        """Find or create the article for one invoice row: <VENDOR>-<invoice no>[-<row>]."""
+        code = article_code_for(inv, idx)
+        if code in self._article_cache:
+            return code
+        if self.sa and self.sa.find_article(code):
+            print(f"         article exists: {code}")
+        else:
+            payload = {
+                "code": code,
+                "description": line["description"][:250],
+                "type": (line.get("item_type") or "SERVICE").upper(),
+                "activePurchase": True,
+                "activeSales": False,
+            }
+            if line.get("unit"):
+                payload["unit"] = line["unit"]
+            if vat:
+                payload["vatPc"] = vat
+            if account:
+                payload["accountPurchase"] = account
+            if self.dry:
+                print(f"         would create article: {json.dumps(payload, ensure_ascii=False)}")
+            else:
+                self.sa.add_article(payload)
+                print(f"         created article {code} ({payload['type']})")
+        self._article_cache.add(code)
+        return code
+
+    def account_for(self, v: dict) -> str | None:
+        return self.per_vendor(self.cfg["vendor_accounts"], v) or self.cfg["default_account"]
 
     def build_invoice(self, inv: dict, vendor_id: str) -> dict:
         account = self.account_for(inv["vendor"])
+        vendor_vat = self.per_vendor(self.cfg.get("vendor_vat") or {}, inv["vendor"])
+        fixed_article = self.per_vendor(self.cfg.get("vendor_articles") or {}, inv["vendor"])
         rows = []
-        for line in inv["lines"]:
+        for i, line in enumerate(inv["lines"], 1):
             row = {
                 "description": line["description"][:250],
                 "quantity": fmt_num(line["quantity"] or 1),
@@ -236,13 +298,17 @@ class Uploader:
                 row["quantity"], row["price"] = 1, fmt_num(line["net_amount"])
             if line.get("unit"):
                 row["unit"] = line["unit"]
-            vat = self.vat_code(line.get("vat_rate"))
+            vat = vendor_vat or self.vat_code(line.get("vat_rate"))
             if vat:
                 row["vatPc"] = vat
             if account:
                 row[self.cfg["row_account_field"]] = account
-            if self.cfg["article_code"]:
-                row["code"] = self.cfg["article_code"]
+            article = fixed_article
+            if not article and self.cfg.get("auto_articles"):
+                article = self.ensure_article(inv, line, i, vat, account)
+            article = article or self.cfg["article_code"]
+            if article:
+                row["code"] = article
             rows.append(row)
         due = inv.get("due_date") or (
             date.fromisoformat(inv["invoice_date"]) + timedelta(days=self.cfg["default_due_days"])).isoformat()
@@ -286,6 +352,43 @@ class Uploader:
         return res.get("invoiceId")
 
 
+MIME = {".pdf": "application/pdf", ".html": "text/html", ".htm": "text/html"}
+
+
+def attach_source(sa: SmartAccounts, folder: Path, file_name: str, invoice_id: str) -> str:
+    """Attach the original document to the purchase invoice, unless a file with that name is already there."""
+    path = folder / file_name
+    if not path.exists():
+        return f"source file {file_name} not found - not attached"
+    # SmartAccounts rewrites some characters in stored names (ZONE.EU.x.pdf -> ZONE_EU_x.pdf)
+    norm = lambda n: re.sub(r"[^a-z0-9]+", "_", Path(n).stem.lower()) + Path(n).suffix.lower()
+    if any(norm(f.get("fileName") or "") == norm(file_name) for f in sa.list_files("VENDOR_INVOICE", invoice_id)):
+        return f"{file_name} already attached"
+    sa.add_file("VENDOR_INVOICE", invoice_id, file_name, path.read_bytes(),
+                MIME.get(path.suffix.lower()), "Original document")
+    return f"attached {file_name}"
+
+
+def cmd_attach(folder: Path, cfg: dict):
+    """Attach the source files to invoices uploaded earlier (recorded in _uploaded.json)."""
+    state_path = folder / STATE_FILE
+    if not state_path.exists():
+        sys.exit(f"No {state_path} - nothing uploaded from this folder yet.")
+    state = json.loads(state_path.read_text())
+    sa = sa_client(cfg)
+    for digest, entry in state.items():
+        if entry.get("attached"):
+            continue
+        try:
+            msg = attach_source(sa, folder, entry["file"], entry["invoiceId"])
+        except SmartAccountsError as e:
+            msg = f"FAILED: {e}"
+        print(f"{entry['file']}: {msg}")
+        if msg.startswith(("attached", "already")):
+            entry["attached"] = True
+            state_path.write_text(json.dumps(state, indent=2))
+
+
 def cmd_upload(folder: Path, cfg: dict, dry_run: bool, offline: bool = False, force: bool = False):
     ex_dir = folder / EXTRACT_DIR
     if not ex_dir.exists():
@@ -321,8 +424,17 @@ def cmd_upload(folder: Path, cfg: dict, dry_run: bool, offline: bool = False, fo
             failed += 1
             continue
         if inv_id and not dry_run:
-            state[digest] = {"file": name, "invoiceId": inv_id, "at": datetime.now().isoformat(timespec="seconds")}
+            entry = {"file": name, "invoiceId": inv_id, "at": datetime.now().isoformat(timespec="seconds")}
+            try:
+                msg = attach_source(sa, folder, name, inv_id)
+                entry["attached"] = msg.startswith(("attached", "already"))
+            except SmartAccountsError as e:
+                msg = f"attaching {name} FAILED: {e} (retry with: attach {folder})"
+            print(f"         {msg}")
+            state[digest] = entry
             state_path.write_text(json.dumps(state, indent=2))
+        elif dry_run and not offline:
+            print(f"         would attach {name}")
         ok += 1
     print(f"\nDone: {ok} {'planned' if dry_run else 'uploaded'}, {skipped} skipped, {failed} need attention.")
 
@@ -355,6 +467,7 @@ def main():
             p.add_argument("--dry-run", action="store_true")
             p.add_argument("--offline", action="store_true")
             p.add_argument("--read-pdfs", action="store_true")
+    sub.add_parser("attach", help="attach the source files to invoices uploaded earlier").add_argument("folder", type=Path)
     sub.add_parser("vat-codes")
     sub.add_parser("accounts")
     a = ap.parse_args()
@@ -369,6 +482,8 @@ def main():
     elif a.cmd == "download":
         from download import download_from_csv
         download_from_csv(a.csv, a.folder, a.column, a.cookie or os.environ.get("DOWNLOAD_COOKIE"))
+    elif a.cmd == "attach":
+        cmd_attach(a.folder, cfg)
     elif a.cmd == "extract":
         cmd_extract(a.folder, a.force, a.read_pdfs)
     else:
