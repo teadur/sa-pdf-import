@@ -1,0 +1,13 @@
+{
+  "default_account": "4000",
+  "vendor_accounts": {
+    "11148939": "5110",
+    "Telia Eesti AS": "5120"
+  },
+  "row_account_field": "accountPurchase",
+  "article_code": null,
+  "vat_map": {},
+  "no_vat_code": null,
+  "default_due_days": 14,
+  "total_tolerance": 0.05
+}

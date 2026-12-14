@@ -1,0 +1,11 @@
+.env
+config.json
+__pycache__/
+*.pyc
+# invoice data never goes into the repo
+*.csv
+*.pdf
+*.html
+_extracted/
+_downloads.json
+_uploaded.json
