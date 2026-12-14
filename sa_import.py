@@ -268,8 +268,8 @@ class Uploader:
             }
             if line.get("unit"):
                 payload["unit"] = line["unit"]
-            if vat:
-                payload["vatPc"] = vat
+            # no vatPc on the article: the API rejects purchase-only codes (e.g. 24REV) there,
+            # and the invoice row carries its own VAT code anyway
             if account:
                 payload["accountPurchase"] = account
             if self.dry:

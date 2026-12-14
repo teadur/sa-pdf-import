@@ -69,7 +69,7 @@ Claude isn't needed and no Claude API key is required. Each PDF is still downloa
 | `row_account_field` | JSON field for the account on a row (default `accountPurchase`) |
 | `vendor_articles` | per-vendor article code, keyed by registry code, VAT number or exact name |
 | `auto_articles` | `true` (default): for a vendor not in `vendor_articles`, create an article per invoice row,
-  coded `<VENDOR>-<invoice no>[-<row>]`, as PRODUCT or SERVICE with the row's account and VAT code |
+  coded `<VENDOR>-<invoice no>[-<row>]`, as PRODUCT or SERVICE with the row's account |
 | `article_code` | fallback article code when `auto_articles` is off (SmartAccounts requires one per row) |
 | `bolt_report` | account and article for rides built from a Bolt Business CSV, e.g. `{"account": "40679", "article": "Sõidutasu"}` |
 | `vendor_vat` | per-vendor VAT code for every row, e.g. `24REV` for reverse charge |
