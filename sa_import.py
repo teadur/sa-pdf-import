@@ -39,6 +39,7 @@ DEFAULT_CONFIG = {
     "row_account_field": "accountPurchase",
     "article_code": None,              # SmartAccounts article code for rows (the API requires one)
     "vendor_articles": {},             # per-vendor article code, e.g. {"Anthropic, PBC": "CLAUDE-1"}
+    "bolt_report": {},                 # rows built from a Bolt Business CSV: {"account": "...", "article": "..."}
     "auto_articles": True,             # vendor not in vendor_articles: create an article per invoice row
     "vat_map": {},                     # {"24": "<vatPc code>"}; empty = auto from settings/vatpcs
     "no_vat_code": None,               # vatPc code for rows without VAT (seller not VAT-registered)
@@ -283,9 +284,12 @@ class Uploader:
         return self.per_vendor(self.cfg["vendor_accounts"], v) or self.cfg["default_account"]
 
     def build_invoice(self, inv: dict, vendor_id: str) -> dict:
-        account = self.account_for(inv["vendor"])
+        # rides built from a Bolt report have many one-off issuers: one account/article for all of them
+        bolt = (self.cfg.get("bolt_report") or {}) if inv.get("_source", {}).get("from_csv") else {}
+        account = self.per_vendor(self.cfg["vendor_accounts"], inv["vendor"]) or bolt.get("account") \
+            or self.cfg["default_account"]
         vendor_vat = self.per_vendor(self.cfg.get("vendor_vat") or {}, inv["vendor"])
-        fixed_article = self.per_vendor(self.cfg.get("vendor_articles") or {}, inv["vendor"])
+        fixed_article = self.per_vendor(self.cfg.get("vendor_articles") or {}, inv["vendor"]) or bolt.get("article")
         rows = []
         for i, line in enumerate(inv["lines"], 1):
             row = {
