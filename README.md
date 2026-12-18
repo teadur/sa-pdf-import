@@ -61,6 +61,25 @@ Claude isn't needed and no Claude API key is required. Each PDF is still downloa
 - Amount = `total_price`; VAT = the `vat` column (empty = no VAT, so set `no_vat_code`).
 - Use `--read-pdfs` to have Claude read the PDFs instead (e.g. to get the printed invoice number).
 
+## E-invoice XML for import in the web UI
+```
+python sa_import.py xml ~/arved            # -> ~/arved/e-arved.xml
+```
+Writes the extracted invoices as one Estonian e-invoice file (standard 1.2, `E_Invoice`), for
+SmartAccounts "Arvete import" → "Laadi üles uus XML fail" or any other software that imports e-invoices.
+It needs no API keys and sends nothing anywhere.
+
+- Invoices already uploaded over the API (`_uploaded.json`) are left out, so the same invoice isn't booked
+  twice. `--all` includes them.
+- `--split` writes one file per invoice into `_einvoice/`; `--out` sets the file (or folder) name.
+- The original PDF is embedded in each invoice (`AttachmentFile`); `--no-pdf` leaves it out.
+- Each row carries the ledger account from your config (`Accounting/JournalEntry/GeneralLedger`) and the
+  vendor's fixed article code (`SellerProductId`).
+- The standard only has VAT rates, not SmartAccounts VAT codes: reverse-charge rows are written as 0 % and
+  rows from non-VAT-registered sellers have no VAT. Set codes like `24REV` in SmartAccounts after the import.
+- Sellers must have a registry code in the standard; for a foreign company its VAT number is used.
+- Set `"buyer"` in config.json so your own company is filled in.
+
 ## Config (`config.json`)
 | key | meaning |
 |---|---|
@@ -71,6 +90,7 @@ Claude isn't needed and no Claude API key is required. Each PDF is still downloa
 | `auto_articles` | `true` (default): for a vendor not in `vendor_articles`, create an article per invoice row,
   coded `<VENDOR>-<invoice no>[-<row>]`, as PRODUCT or SERVICE with the row's account |
 | `article_code` | fallback article code when `auto_articles` is off (SmartAccounts requires one per row) |
+| `buyer` | your company for the XML export: `{"name": "...", "reg_code": "...", "vat_number": "..."}` |
 | `bolt_report` | account and article for rides built from a Bolt Business CSV, e.g. `{"account": "40679", "article": "Sõidutasu"}` |
 | `vendor_vat` | per-vendor VAT code for every row, e.g. `24REV` for reverse charge |
 | `vat_map` | manual `{"24": "<vatPc>"}` mapping; empty = auto from your SmartAccounts VAT codes |

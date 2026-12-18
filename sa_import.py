@@ -7,6 +7,7 @@
   python sa_import.py run      ./pdfs            # extract + upload in one go
   python sa_import.py download bolt.csv ./bolt   # download every invoice linked in a CSV into ./bolt
   python sa_import.py run-csv  bolt.csv ./bolt   # download + extract + upload
+  python sa_import.py xml      ./pdfs            # Estonian e-invoice XML (./pdfs/e-arved.xml) for import in the web UI
   python sa_import.py vat-codes                  # list VAT codes in your SmartAccounts company
   python sa_import.py accounts                   # list ledger accounts
 
@@ -39,6 +40,7 @@ DEFAULT_CONFIG = {
     "row_account_field": "accountPurchase",
     "article_code": None,              # SmartAccounts article code for rows (the API requires one)
     "vendor_articles": {},             # per-vendor article code, e.g. {"Anthropic, PBC": "CLAUDE-1"}
+    "buyer": {},                       # your company, for the XML export: {"name", "reg_code", "vat_number"}
     "bolt_report": {},                 # rows built from a Bolt Business CSV: {"account": "...", "article": "..."}
     "auto_articles": True,             # vendor not in vendor_articles: create an article per invoice row
     "vat_map": {},                     # {"24": "<vatPc code>"}; empty = auto from settings/vatpcs
@@ -393,6 +395,57 @@ def cmd_attach(folder: Path, cfg: dict):
             state_path.write_text(json.dumps(state, indent=2))
 
 
+def cmd_xml(folder: Path, cfg: dict, out: Path | None = None, include_uploaded: bool = False,
+            split: bool = False, embed_pdf: bool = True, force: bool = False):
+    """Write the extracted invoices as Estonian e-invoice XML (standard 1.2), for import in the web UI."""
+    import einvoice
+    ex_dir = folder / EXTRACT_DIR
+    if not ex_dir.exists():
+        sys.exit(f"No {ex_dir} - run 'extract' first.")
+    state_path = folder / STATE_FILE
+    state = json.loads(state_path.read_text()) if state_path.exists() else {}
+    up = Uploader(None, cfg, True)  # only for the config lookups; nothing is sent anywhere
+    buyer = cfg.get("buyer") or {}
+    if not buyer.get("reg_code"):
+        print('NOTE: no "buyer" in config.json - the buyer registry code is left empty in the XML.\n')
+    elements = []
+    skipped = failed = 0
+    for jf in sorted(ex_dir.glob("*.json")):
+        inv = json.loads(jf.read_text())
+        name = inv["_source"]["file"]
+        if inv["_source"].get("sha256") in state and not include_uploaded:
+            print(f"skip   {name} (already uploaded over the API; use --all to include it)")
+            skipped += 1
+            continue
+        problems = validate(inv, cfg["total_tolerance"])
+        hard = [x for x in problems if x.startswith(("document_type", "missing", "no lines"))]
+        if problems and (hard or not force):
+            print(f"review {name}: {'; '.join(problems)}" + ("" if hard else "  (fix the JSON or use --force)"))
+            failed += 1
+            continue
+        bolt = (cfg.get("bolt_report") or {}) if inv["_source"].get("from_csv") else {}
+        account = up.per_vendor(cfg["vendor_accounts"], inv["vendor"]) or bolt.get("account") or cfg["default_account"]
+        article = up.per_vendor(cfg.get("vendor_articles") or {}, inv["vendor"]) or bolt.get("article")
+        el = einvoice.invoice_element(inv, buyer, account, article, (folder / name) if embed_pdf else None)
+        elements.append((jf.stem, el))
+        print(f"xml    {name}: {inv['vendor']['name']} #{inv['invoice_number']} {inv.get('gross_total')} "
+              f"{inv.get('currency') or 'EUR'}")
+    if not elements:
+        print(f"\nNothing to write: {skipped} skipped, {failed} need attention.")
+        return
+    if split:
+        out_dir = out or folder / "_einvoice"
+        out_dir.mkdir(parents=True, exist_ok=True)
+        for stem, el in elements:
+            einvoice.write_file(einvoice.build_file([el], stem), out_dir / f"{stem}.xml")
+        where = f"{len(elements)} files in {out_dir}"
+    else:
+        out = out or folder / "e-arved.xml"
+        einvoice.write_file(einvoice.build_file([el for _, el in elements], folder.resolve().name), out)
+        where = str(out)
+    print(f"\nDone: {len(elements)} invoices -> {where}; {skipped} skipped, {failed} need attention.")
+
+
 def cmd_upload(folder: Path, cfg: dict, dry_run: bool, offline: bool = False, force: bool = False):
     ex_dir = folder / EXTRACT_DIR
     if not ex_dir.exists():
@@ -472,6 +525,13 @@ def main():
             p.add_argument("--offline", action="store_true")
             p.add_argument("--read-pdfs", action="store_true")
     sub.add_parser("attach", help="attach the source files to invoices uploaded earlier").add_argument("folder", type=Path)
+    p = sub.add_parser("xml", help="write Estonian e-invoice XML (standard 1.2) for import in the web UI")
+    p.add_argument("folder", type=Path)
+    p.add_argument("--out", type=Path, help="output file (or folder with --split); default <folder>/e-arved.xml")
+    p.add_argument("--all", action="store_true", help="include invoices already uploaded over the API")
+    p.add_argument("--split", action="store_true", help="one XML file per invoice, in <folder>/_einvoice/")
+    p.add_argument("--no-pdf", action="store_true", help="don't embed the original document in the XML")
+    p.add_argument("--force", action="store_true", help="include invoices whose totals don't add up")
     sub.add_parser("vat-codes")
     sub.add_parser("accounts")
     a = ap.parse_args()
@@ -486,6 +546,8 @@ def main():
     elif a.cmd == "download":
         from download import download_from_csv
         download_from_csv(a.csv, a.folder, a.column, a.cookie or os.environ.get("DOWNLOAD_COOKIE"))
+    elif a.cmd == "xml":
+        cmd_xml(a.folder, cfg, a.out, a.all, a.split, not a.no_pdf, a.force)
     elif a.cmd == "attach":
         cmd_attach(a.folder, cfg)
     elif a.cmd == "extract":

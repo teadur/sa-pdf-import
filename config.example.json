@@ -9,5 +9,10 @@
   "vat_map": {},
   "no_vat_code": null,
   "default_due_days": 14,
-  "total_tolerance": 0.05
+  "total_tolerance": 0.05,
+  "buyer": {
+    "name": "Minu Firma OÜ",
+    "reg_code": "12345678",
+    "vat_number": "EE123456789"
+  }
 }

@@ -6,6 +6,8 @@ __pycache__/
 *.csv
 *.pdf
 *.html
+*.xml
+_einvoice/
 _extracted/
 _downloads.json
 _uploaded.json
